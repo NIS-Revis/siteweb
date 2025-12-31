@@ -1,0 +1,400 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { 
+  Check, ChevronRight, RefreshCw, Trophy, GraduationCap, 
+  FileText, Upload, Loader2, Library, ChevronLeft, 
+  Trash2, Lock, User, PlusCircle, LayoutDashboard, ShieldCheck
+} from 'lucide-react';
+
+// --- CONFIGURATION DES MATIÈRES ---
+
+const SUBJECTS = [
+  { id: 'islamic', name: 'Éducation Islamique', color: 'bg-emerald-600', icon: '🌙' },
+  { id: 'histgeo', name: 'Histoire Géographie', color: 'bg-amber-600', icon: '🌍' },
+  { id: 'philo', name: 'Philosophie', color: 'bg-purple-600', icon: '🧠' }
+];
+
+const STOP_WORDS = new Set(["alors", "aucun", "aussi", "autre", "avant", "avec", "avoir", "après", "ainsi", "chaque", "dans", "elle", "mais", "pour", "plus", "tout"]);
+
+// --- COMPOSANTS UI RÉUTILISABLES ---
+
+const Button = ({ children, onClick, variant = 'primary', className = '', disabled = false, loading = false }) => {
+  const baseStyle = "px-6 py-3 rounded-xl font-semibold transition-all duration-200 transform active:scale-95 flex items-center justify-center gap-2 shadow-sm";
+  const variants = {
+    primary: "bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-200",
+    secondary: "bg-white text-gray-700 border-2 border-gray-200 hover:border-indigo-200 hover:bg-indigo-50",
+    outline: "bg-transparent text-gray-500 hover:text-indigo-600 border border-gray-200",
+    admin: "bg-slate-800 text-white hover:bg-slate-900"
+  };
+
+  return (
+    <button onClick={onClick} disabled={disabled || loading} className={`${baseStyle} ${variants[variant]} ${(disabled || loading) ? 'opacity-50 cursor-not-allowed' : ''} ${className}`}>
+      {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : children}
+    </button>
+  );
+};
+
+const Card = ({ children, className = '' }) => (
+  <div className={`bg-white rounded-2xl shadow-xl border border-gray-100 p-6 ${className}`}>
+    {children}
+  </div>
+);
+
+// --- APPLICATION PRINCIPALE ---
+
+export default function App() {
+  const [role, setRole] = useState('student'); // 'student' ou 'admin'
+  const [view, setView] = useState('welcome'); 
+  const [allChapters, setAllChapters] = useState({
+    islamic: [{ id: '1', title: 'Introduction aux piliers', text: 'Les cinq piliers de l’Islam constituent le fondement...' }],
+    histgeo: [{ id: '2', title: 'Les puissances mondiales', text: 'L’émergence des nouvelles puissances économiques change la donne...' }],
+    philo: [{ id: '3', title: 'L’existence et le temps', text: 'Le temps est une dimension essentielle de la condition humaine...' }]
+  });
+  
+  const [selectedSubject, setSelectedSubject] = useState(null);
+  const [selectedChapterIds, setSelectedChapterIds] = useState([]);
+  const [questionCount, setQuestionCount] = useState(10);
+  const [isParsing, setIsParsing] = useState(false);
+  const [questions, setQuestions] = useState([]);
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [selectedOption, setSelectedOption] = useState(null);
+  const [score, setScore] = useState(0);
+  const [answersLog, setAnswersLog] = useState([]);
+  const fileInputRef = useRef(null);
+
+  // Initialisation de PDF.js
+  useEffect(() => {
+    const script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js';
+    script.async = true;
+    script.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    };
+    document.head.appendChild(script);
+  }, []);
+
+  const extractTextFromPDF = async (data) => {
+    const pdf = await window.pdfjsLib.getDocument({ data }).promise;
+    let fullText = "";
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      fullText += textContent.items.map(item => item.str).join(" ") + " ";
+    }
+    return fullText;
+  };
+
+  const handleAdminUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file || !selectedSubject) return;
+
+    setIsParsing(true);
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const text = file.type === "application/pdf" 
+          ? await extractTextFromPDF(new Uint8Array(event.target.result))
+          : event.target.result;
+        
+        const newChapter = {
+          id: Date.now().toString(),
+          title: file.name.replace('.pdf', ''),
+          text: text
+        };
+
+        setAllChapters(prev => ({
+          ...prev,
+          [selectedSubject.id]: [...prev[selectedSubject.id], newChapter]
+        }));
+      } catch (err) {
+        console.error("Erreur d'importation");
+      } finally {
+        setIsParsing(false);
+      }
+    };
+
+    if (file.type === "application/pdf") reader.readAsArrayBuffer(file);
+    else reader.readAsText(file);
+  };
+
+  const generateQuiz = () => {
+    const textsToAnalyze = allChapters[selectedSubject.id]
+      .filter(c => selectedChapterIds.includes(c.id))
+      .map(c => c.text)
+      .join(" ");
+
+    if (!textsToAnalyze.trim()) return;
+
+    setView('loading');
+    
+    setTimeout(() => {
+      const sentences = textsToAnalyze.match(/[^.!?]+[.!?]+/g) || [];
+      const wordFreq = {};
+      const words = textsToAnalyze.match(/\b[\wàâéèêëîïôöùûüç]{4,}\b/gi) || [];
+      
+      words.forEach(w => {
+        const n = w.toLowerCase();
+        if (!STOP_WORDS.has(n)) wordFreq[n] = (wordFreq[n] || 0) + 1;
+      });
+
+      const sortedKeys = Object.keys(wordFreq).sort((a, b) => wordFreq[b] - wordFreq[a]);
+      const targetSentences = sentences
+        .filter(s => s.length > 40 && s.length < 200)
+        .sort(() => Math.random() - 0.5)
+        .slice(0, questionCount);
+
+      const generated = targetSentences.map((sentence, idx) => {
+        const sWords = sentence.trim().split(/\s+/);
+        const candidates = sWords.filter(w => w.length > 5 && !STOP_WORDS.has(w.toLowerCase()));
+        const target = candidates[0] || "notion";
+        const cleanTarget = target.replace(/[.,;:!?]/g, '');
+        const options = [cleanTarget, ...sortedKeys.filter(k => k !== cleanTarget.toLowerCase()).slice(0, 3)].sort(() => Math.random() - 0.5);
+        
+        return {
+          id: idx,
+          question: `Dans ce contexte, que signifie : "${sentence.replace(target, '_______')}"`,
+          options,
+          correctAnswer: options.indexOf(cleanTarget)
+        };
+      });
+
+      setQuestions(generated);
+      setCurrentQuestionIndex(0);
+      setScore(0);
+      setAnswersLog([]);
+      setView('quiz');
+    }, 1500);
+  };
+
+  // --- VUES ---
+
+  const RoleSwitcher = () => (
+    <div className="flex justify-center mb-8">
+      <div className="bg-white p-1 rounded-2xl shadow-inner border border-gray-100 flex gap-1">
+        <button 
+          onClick={() => { setRole('student'); setView('welcome'); }}
+          className={`px-6 py-2 rounded-xl flex items-center gap-2 text-sm font-bold transition-all ${role === 'student' ? 'bg-indigo-600 text-white shadow-lg' : 'text-gray-400 hover:text-gray-600'}`}
+        >
+          <User size={16}/> Espace Étudiant
+        </button>
+        <button 
+          onClick={() => { setRole('admin'); setView('welcome'); }}
+          className={`px-6 py-2 rounded-xl flex items-center gap-2 text-sm font-bold transition-all ${role === 'admin' ? 'bg-slate-800 text-white shadow-lg' : 'text-gray-400 hover:text-gray-600'}`}
+        >
+          <Lock size={16}/> Espace Admin
+        </button>
+      </div>
+    </div>
+  );
+
+  const WelcomeView = () => (
+    <div className="max-w-4xl mx-auto animate-fade-in">
+      <RoleSwitcher />
+      <div className="text-center space-y-4 mb-12">
+        <div className={`w-20 h-20 rounded-3xl flex items-center justify-center mx-auto shadow-2xl rotate-3 mb-6 ${role === 'admin' ? 'bg-slate-800' : 'bg-indigo-600'}`}>
+          <GraduationCap className="w-10 h-10 text-white" />
+        </div>
+        <h1 className="text-5xl font-black text-gray-900 tracking-tight">RevisQuiz</h1>
+        <p className="text-xl text-gray-500 font-medium">
+          {role === 'admin' ? 'Gestion de la bibliothèque numérique' : 'Prêt pour une session de révision ?'}
+        </p>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-6">
+        {SUBJECTS.map((subject) => (
+          <button
+            key={subject.id}
+            onClick={() => { setSelectedSubject(subject); setView('subject-details'); setSelectedChapterIds([]); }}
+            className="group relative bg-white p-8 rounded-3xl border-2 border-gray-100 hover:border-indigo-500 hover:shadow-2xl transition-all text-center space-y-4"
+          >
+            <div className={`w-16 h-16 ${subject.color} rounded-2xl flex items-center justify-center mx-auto text-3xl shadow-lg group-hover:scale-110 transition-transform`}>
+              {subject.icon}
+            </div>
+            <h3 className="text-xl font-bold text-gray-800">{subject.name}</h3>
+            <p className="text-sm text-gray-400">{allChapters[subject.id].length} chapitres</p>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const SubjectDetailsView = () => (
+    <div className="max-w-2xl mx-auto space-y-8 animate-slide-up pb-10">
+      <div className="flex justify-between items-center">
+        <button onClick={() => setView('welcome')} className="flex items-center gap-2 text-gray-500 hover:text-indigo-600 font-bold transition-colors">
+          <ChevronLeft size={20} /> Retour
+        </button>
+        <span className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${role === 'admin' ? 'bg-slate-100 text-slate-600' : 'bg-indigo-100 text-indigo-600'}`}>
+          {role === 'admin' ? 'Mode Administration' : 'Mode Apprentissage'}
+        </span>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <div className={`${selectedSubject.color} p-3 rounded-xl text-2xl shadow-md`}>{selectedSubject.icon}</div>
+          <h2 className="text-3xl font-black text-gray-900">{selectedSubject.name}</h2>
+        </div>
+      </div>
+
+      <Card className="space-y-6">
+        {role === 'admin' && (
+          <div 
+            onClick={() => fileInputRef.current?.click()}
+            className="border-dashed border-2 border-slate-200 bg-slate-50 rounded-2xl p-6 flex flex-col items-center justify-center cursor-pointer hover:bg-slate-100 transition-all mb-4"
+          >
+            {isParsing ? <Loader2 className="animate-spin text-slate-400" /> : <Upload className="text-slate-400 mb-2" />}
+            <p className="text-xs font-bold text-slate-500 uppercase">Ajouter un chapitre (PDF)</p>
+            <input type="file" ref={fileInputRef} onChange={handleAdminUpload} className="hidden" accept="application/pdf" />
+          </div>
+        )}
+
+        <div className="space-y-3">
+          <p className="text-xs font-black text-gray-400 uppercase tracking-widest px-1">
+            {role === 'admin' ? 'Gestion des chapitres' : 'Sélectionnez les chapitres à réviser'}
+          </p>
+          <div className="grid gap-2">
+            {allChapters[selectedSubject.id].map((chapter) => (
+              <div 
+                key={chapter.id} 
+                onClick={() => role === 'student' && setSelectedChapterIds(prev => prev.includes(chapter.id) ? prev.filter(i => i !== chapter.id) : [...prev, chapter.id])}
+                className={`flex items-center justify-between p-4 rounded-xl border-2 transition-all ${role === 'student' ? (selectedChapterIds.includes(chapter.id) ? 'border-indigo-600 bg-indigo-50/50' : 'border-gray-100 hover:border-indigo-200 cursor-pointer') : 'border-gray-100'}`}
+              >
+                <div className="flex items-center gap-3">
+                  {role === 'student' && (
+                    <div className={`w-5 h-5 rounded border-2 flex items-center justify-center ${selectedChapterIds.includes(chapter.id) ? 'bg-indigo-600 border-indigo-600' : 'border-gray-200'}`}>
+                      {selectedChapterIds.includes(chapter.id) && <Check size={12} className="text-white" />}
+                    </div>
+                  )}
+                  <div className="flex flex-col">
+                    <span className="font-bold text-gray-700">{chapter.title}</span>
+                    <span className="text-[10px] text-gray-400 uppercase font-bold tracking-tighter">Contenu analysé</span>
+                  </div>
+                </div>
+                {role === 'admin' && (
+                  <button onClick={() => setAllChapters(prev => ({ ...prev, [selectedSubject.id]: prev[selectedSubject.id].filter(c => c.id !== chapter.id) }))} className="p-2 text-gray-300 hover:text-red-500 transition-colors">
+                    <Trash2 size={18} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {role === 'student' && (
+          <div className="pt-4 border-t border-gray-100 space-y-4">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-black text-gray-400 uppercase">Questions</label>
+              <select value={questionCount} onChange={(e) => setQuestionCount(parseInt(e.target.value))} className="bg-gray-50 border border-gray-200 rounded-lg px-3 py-1 font-bold text-indigo-600">
+                {[5, 10, 15].map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <Button onClick={generateQuiz} disabled={selectedChapterIds.length === 0} className="w-full py-4">
+              Commencer le Quiz
+            </Button>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+
+  const QuizView = () => {
+    const question = questions[currentQuestionIndex];
+    const progress = ((currentQuestionIndex + 1) / questions.length) * 100;
+
+    return (
+      <div className="max-w-2xl mx-auto space-y-6 animate-slide-up">
+        <div className="flex justify-between items-end">
+          <div className="space-y-1">
+            <h3 className="text-xl font-black text-gray-900">Question {currentQuestionIndex + 1} / {questions.length}</h3>
+          </div>
+          <div className="text-right">
+            <span className="text-2xl font-black text-indigo-600">{score}</span>
+            <span className="text-gray-300 font-bold"> pts</span>
+          </div>
+        </div>
+        <div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
+          <div className="bg-indigo-600 h-full transition-all duration-500" style={{ width: `${progress}%` }}></div>
+        </div>
+        <Card className="min-h-[300px] flex flex-col justify-center text-center p-8">
+           <p className="text-xl font-bold text-gray-800 leading-relaxed italic">
+             "{question.question}"
+           </p>
+           <div className="grid gap-3 mt-10">
+             {question.options.map((opt, idx) => (
+               <button
+                 key={idx}
+                 onClick={() => setSelectedOption(idx)}
+                 className={`p-4 rounded-xl border-2 font-bold transition-all text-sm ${selectedOption === idx ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-gray-100 hover:border-indigo-200 text-gray-600'}`}
+               >
+                 {opt}
+               </button>
+             ))}
+           </div>
+        </Card>
+        <Button onClick={() => {
+          const isCorrect = selectedOption === questions[currentQuestionIndex].correctAnswer;
+          setAnswersLog([...answersLog, { isCorrect, question, selected: selectedOption }]);
+          if (isCorrect) setScore(score + 1);
+          if (currentQuestionIndex < questions.length - 1) {
+            setCurrentQuestionIndex(currentQuestionIndex + 1);
+            setSelectedOption(null);
+          } else {
+            setView('results');
+          }
+        }} disabled={selectedOption === null} className="w-full h-16 text-lg">
+          Suivant <ChevronRight size={20} />
+        </Button>
+      </div>
+    );
+  };
+
+  const ResultsView = () => {
+    const successRate = Math.round((score / questions.length) * 100);
+    return (
+      <div className="max-w-2xl mx-auto space-y-8 animate-slide-up pb-12">
+        <Card className="text-center py-10">
+          <Trophy className="w-16 h-16 text-yellow-500 mx-auto mb-4" />
+          <h2 className="text-5xl font-black text-indigo-900 mb-2">{successRate}%</h2>
+          <p className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-8">Score : {score} / {questions.length}</p>
+          <div className="flex gap-4 justify-center">
+            <Button variant="secondary" onClick={() => setView('subject-details')}>Réessayer</Button>
+            <Button onClick={() => setView('welcome')}>Menu Principal</Button>
+          </div>
+        </Card>
+        <div className="space-y-3">
+          {answersLog.map((log, idx) => (
+            <div key={idx} className={`p-5 rounded-2xl border-2 ${log.isCorrect ? 'border-green-100 bg-green-50/10' : 'border-red-100 bg-red-50/10'}`}>
+              <p className="font-bold text-gray-800 text-sm mb-2">{log.question.question}</p>
+              <div className="flex items-center gap-2 text-xs">
+                <span className={log.isCorrect ? 'text-green-600 font-bold' : 'text-red-500 font-bold'}>
+                   {log.isCorrect ? '✓ ' : '✗ '} {log.question.options[log.selected]}
+                </span>
+                {!log.isCorrect && <span className="text-green-600 font-bold opacity-60">Correction : {log.question.options[log.question.correctAnswer]}</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] font-sans text-gray-900 py-12 px-4">
+      <div className="max-w-6xl mx-auto">
+        {view === 'welcome' && <WelcomeView />}
+        {view === 'subject-details' && <SubjectDetailsView />}
+        {view === 'loading' && (
+          <div className="flex flex-col items-center justify-center min-h-[50vh] space-y-6">
+             <div className="w-16 h-16 border-4 border-indigo-100 border-t-indigo-600 rounded-full animate-spin"></div>
+             <p className="font-black text-gray-400 uppercase tracking-widest text-sm">Génération du quiz...</p>
+          </div>
+        )}
+        {view === 'quiz' && <QuizView />}
+        {view === 'results' && <ResultsView />}
+      </div>
+      
+      <div className="text-center mt-20 opacity-20 text-[10px] font-bold uppercase tracking-[0.5em]">
+        Système de Révision Intelligent
+      </div>
+    </div>
+  );
+}
